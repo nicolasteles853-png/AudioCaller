@@ -20,16 +20,6 @@ function enviar(ws, obj) {
   }
 }
 
-function limparEstadoUsuario(uid) {
-  if (!uid) return;
-  if (pendingCalls.has(uid)) pendingCalls.delete(uid);
-  if (activeCalls.has(uid)) {
-    const partner = activeCalls.get(uid);
-    activeCalls.delete(uid);
-    if (partner) activeCalls.delete(partner);
-  }
-}
-
 wss.on('connection', (ws) => {
   let uid = null;
 
@@ -52,7 +42,7 @@ wss.on('connection', (ws) => {
           try {
             oldWs.partnerUid = null;
             oldWs.lastCaller = null;
-            oldWs.close();
+            oldWs.close(4000, 'replaced');
           } catch (e) {}
         }
 
@@ -79,7 +69,6 @@ wss.on('connection', (ws) => {
           const pending = pendingCalls.get(uid);
           ws.lastCaller = pending.from;
           enviar(ws, { type: 'incoming_call', from: pending.from, to: uid });
-          pendingCalls.delete(uid);
         }
 
         enviar(ws, { type: 'welcome', uid: uid });
@@ -92,19 +81,21 @@ wss.on('connection', (ws) => {
         const alvo = String(msg.to);
         if (alvo === uid) return;
 
+        pendingCalls.set(alvo, { from: uid, timestamp: Date.now() });
+
         const target = users.get(alvo);
         if (target && target.readyState === WebSocket.OPEN) {
           target.lastCaller = uid;
           enviar(target, { type: 'incoming_call', from: uid, to: alvo });
         } else {
-          pendingCalls.set(alvo, { from: uid, timestamp: Date.now() });
           enviar(ws, { type: 'user_offline', to: alvo });
         }
         return;
       }
 
       if (msg.type === 'accept') {
-        const callerUid = msg.to ? String(msg.to) : ws.lastCaller;
+        const callerUid = msg.to ? String(msg.to) : (ws.lastCaller || (pendingCalls.has(uid) ? pendingCalls.get(uid).from : null));
+        
         if (!callerUid) {
           enviar(ws, { type: 'no_pending' });
           return;
@@ -127,13 +118,14 @@ wss.on('connection', (ws) => {
           enviar(ws, { type: 'audio_start', peer: callerUid });
         } else {
           ws.lastCaller = null;
+          pendingCalls.delete(uid);
           enviar(ws, { type: 'no_pending' });
         }
         return;
       }
 
       if (msg.type === 'reject') {
-        const callerUid = msg.to ? String(msg.to) : ws.lastCaller;
+        const callerUid = msg.to ? String(msg.to) : (ws.lastCaller || (pendingCalls.has(uid) ? pendingCalls.get(uid).from : null));
         if (callerUid) {
           const caller = users.get(callerUid);
           if (caller) enviar(caller, { type: 'call_rejected' });
@@ -154,6 +146,8 @@ wss.on('connection', (ws) => {
           }
           activeCalls.delete(uid);
           activeCalls.delete(outroUid);
+          pendingCalls.delete(uid);
+          pendingCalls.delete(outroUid);
         }
         ws.partnerUid = null;
         return;
