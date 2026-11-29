@@ -67,8 +67,12 @@ wss.on('connection', (ws) => {
 
         if (pendingCalls.has(uid)) {
           const pending = pendingCalls.get(uid);
-          ws.lastCaller = pending.from;
-          enviar(ws, { type: 'incoming_call', from: pending.from, to: uid });
+          if (Date.now() - pending.timestamp > 60000) {
+            pendingCalls.delete(uid);
+          } else {
+            ws.lastCaller = pending.from;
+            enviar(ws, { type: 'incoming_call', from: pending.from, to: uid });
+          }
         }
 
         enviar(ws, { type: 'welcome', uid: uid });
@@ -181,6 +185,9 @@ wss.on('connection', (ws) => {
 
       if (users.get(uid) === ws) {
         users.delete(uid);
+        for (const [alvo, p] of pendingCalls) {
+          if (p.from === uid) pendingCalls.delete(alvo);
+        }
       }
     }
   });
