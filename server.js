@@ -13,6 +13,36 @@ const wss = new WebSocket.Server({ server, perMessageDeflate: false });
 const users = new Map();
 const pendingCalls = new Map();
 const activeCalls = new Map();
+const RING_TIMEOUT = 45000;
+
+function cancelarPendentesDe(origemUid, exceto) {
+  for (const [alvo, p] of pendingCalls) {
+    if (p.from === origemUid && alvo !== exceto) {
+      pendingCalls.delete(alvo);
+      const t = users.get(alvo);
+      if (t) {
+        t.lastCaller = null;
+        if (!t.partnerUid) enviar(t, { type: 'hangup' });
+      }
+    }
+  }
+}
+
+setInterval(() => {
+  const agora = Date.now();
+  for (const [alvo, p] of pendingCalls) {
+    if (agora - p.timestamp > RING_TIMEOUT) {
+      pendingCalls.delete(alvo);
+      const t = users.get(alvo);
+      if (t) {
+        t.lastCaller = null;
+        if (!t.partnerUid) enviar(t, { type: 'hangup' });
+      }
+      const c = users.get(p.from);
+      if (c && !c.partnerUid) enviar(c, { type: 'hangup' });
+    }
+  }
+}, 5000);
 
 function enviar(ws, obj) {
   if (ws && ws.readyState === WebSocket.OPEN) {
@@ -67,7 +97,7 @@ wss.on('connection', (ws) => {
 
         if (pendingCalls.has(uid)) {
           const pending = pendingCalls.get(uid);
-          if (Date.now() - pending.timestamp > 60000) {
+          if (Date.now() - pending.timestamp > RING_TIMEOUT) {
             pendingCalls.delete(uid);
           } else {
             ws.lastCaller = pending.from;
@@ -85,6 +115,7 @@ wss.on('connection', (ws) => {
         const alvo = String(msg.to);
         if (alvo === uid) return;
 
+        cancelarPendentesDe(uid, alvo);
         pendingCalls.set(alvo, { from: uid, timestamp: Date.now() });
 
         const target = users.get(alvo);
@@ -98,13 +129,17 @@ wss.on('connection', (ws) => {
       }
 
       if (msg.type === 'accept') {
-        const callerUid = msg.to ? String(msg.to) : (ws.lastCaller || (pendingCalls.has(uid) ? pendingCalls.get(uid).from : null));
-        
-        if (!callerUid) {
+        const pend = pendingCalls.get(uid);
+        const pedido = msg.to ? String(msg.to) : null;
+
+        if (!pend || Date.now() - pend.timestamp > RING_TIMEOUT || (pedido && pedido !== pend.from)) {
+          if (pend && Date.now() - pend.timestamp > RING_TIMEOUT) pendingCalls.delete(uid);
+          ws.lastCaller = null;
           enviar(ws, { type: 'no_pending' });
           return;
         }
 
+        const callerUid = pend.from;
         const caller = users.get(callerUid);
         if (caller && caller.readyState === WebSocket.OPEN) {
           caller.partnerUid = uid;
@@ -115,7 +150,7 @@ wss.on('connection', (ws) => {
           activeCalls.set(callerUid, uid);
 
           pendingCalls.delete(uid);
-          pendingCalls.delete(callerUid);
+          cancelarPendentesDe(callerUid, uid);
 
           enviar(caller, { type: 'call_accepted', from: uid, to: callerUid });
           enviar(caller, { type: 'audio_start', peer: uid });
@@ -142,15 +177,20 @@ wss.on('connection', (ws) => {
 
       if (msg.type === 'hangup') {
         const outroUid = msg.to ? String(msg.to) : ws.partnerUid;
+
+        cancelarPendentesDe(uid, outroUid);
+        pendingCalls.delete(uid);
+        ws.lastCaller = null;
+
         if (outroUid) {
           const other = users.get(outroUid);
           if (other && other.readyState === WebSocket.OPEN) {
             enviar(other, { type: 'hangup' });
             other.partnerUid = null;
+            other.lastCaller = null;
           }
           activeCalls.delete(uid);
           activeCalls.delete(outroUid);
-          pendingCalls.delete(uid);
           pendingCalls.delete(outroUid);
         }
         ws.partnerUid = null;
@@ -185,9 +225,7 @@ wss.on('connection', (ws) => {
 
       if (users.get(uid) === ws) {
         users.delete(uid);
-        for (const [alvo, p] of pendingCalls) {
-          if (p.from === uid) pendingCalls.delete(alvo);
-        }
+        cancelarPendentesDe(uid, null);
       }
     }
   });
