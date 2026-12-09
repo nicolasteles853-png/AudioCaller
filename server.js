@@ -121,16 +121,20 @@ wss.on('connection', (ws) => {
       if (msg.type === 'call') {
         const alvo = String(msg.to);
         if (alvo === uid) return;
+        if (ws.partnerUid === alvo) return;
+
+        const existente = pendingCalls.get(alvo);
+        const repetida = existente && existente.from === uid && (Date.now() - existente.timestamp <= RING_TIMEOUT);
 
         cancelarPendentesDe(uid, alvo);
-        pendingCalls.set(alvo, { from: uid, timestamp: Date.now() });
+        pendingCalls.set(alvo, { from: uid, timestamp: repetida ? existente.timestamp : Date.now() });
         ws.callingTo = alvo;
-        ws.callingSince = Date.now();
+        ws.callingSince = repetida ? (ws.callingSince || Date.now()) : Date.now();
 
         const target = users.get(alvo);
         if (target && target.readyState === WebSocket.OPEN) {
           target.lastCaller = uid;
-          enviar(target, { type: 'incoming_call', from: uid, to: alvo });
+          if (!repetida) enviar(target, { type: 'incoming_call', from: uid, to: alvo });
         } else {
           enviar(ws, { type: 'user_offline', to: alvo });
         }
@@ -144,7 +148,7 @@ wss.on('connection', (ws) => {
 
         if (!callerUid) {
           ws.lastCaller = null;
-          enviar(ws, { type: 'no_pending' });
+          enviar(ws, { type: 'no_pending', reason: 'sem_pendencia' });
           return;
         }
 
@@ -170,9 +174,10 @@ wss.on('connection', (ws) => {
           enviar(caller, { type: 'audio_start', peer: uid });
           enviar(ws, { type: 'audio_start', peer: callerUid });
         } else {
+          const motivo = (caller && caller.readyState === WebSocket.OPEN) ? 'chamada_cancelada' : 'chamador_offline';
           ws.lastCaller = null;
           pendingCalls.delete(uid);
-          enviar(ws, { type: 'no_pending' });
+          enviar(ws, { type: 'no_pending', reason: motivo });
         }
         return;
       }
