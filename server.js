@@ -195,12 +195,15 @@ wss.on('connection', (ws) => {
       if (msg.type === 'hangup') {
         const outroUid = msg.to ? String(msg.to) : ws.partnerUid;
 
-        cancelarPendentesDe(uid, outroUid);
-        pendingCalls.delete(uid);
-        ws.lastCaller = null;
         ws.callingTo = null;
 
         if (outroUid) {
+          const pendIda = pendingCalls.get(outroUid);
+          if (pendIda && pendIda.from === uid) pendingCalls.delete(outroUid);
+
+          const pendVolta = pendingCalls.get(uid);
+          if (pendVolta && pendVolta.from === outroUid) pendingCalls.delete(uid);
+
           const other = users.get(outroUid);
           if (other && other.readyState === WebSocket.OPEN) {
             enviar(other, { type: 'hangup' });
@@ -210,7 +213,6 @@ wss.on('connection', (ws) => {
           }
           activeCalls.delete(uid);
           activeCalls.delete(outroUid);
-          pendingCalls.delete(outroUid);
         }
         ws.partnerUid = null;
         return;
@@ -244,7 +246,6 @@ wss.on('connection', (ws) => {
 
       if (users.get(uid) === ws) {
         users.delete(uid);
-        cancelarPendentesDe(uid, null);
       }
     }
   });
